@@ -696,9 +696,7 @@ def test_ascend_avatar_refine_window_post_collective_failure_stays_recoverable(m
     pipe.refiner = SimpleNamespace(infer=lambda _req: torch.zeros(1, 16, 2, 2, 2))
     pipe.vae = SimpleNamespace(decode_chunk=lambda _lat: decoded, encode=fake_encode)
     if failure_stage == "watermark":
-        monkeypatch.setattr(
-            pipeline_vidu_s3, "watermark_frames", lambda _frames: (_ for _ in ()).throw(local_error)
-        )
+        monkeypatch.setattr(pipeline_vidu_s3, "watermark_frames", lambda _frames: (_ for _ in ()).throw(local_error))
     else:
         monkeypatch.setattr(pipeline_vidu_s3, "watermark_frames", lambda frames: frames)
 
