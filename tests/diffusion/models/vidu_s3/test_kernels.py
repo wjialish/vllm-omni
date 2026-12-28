@@ -1228,7 +1228,7 @@ def test_vidu_ascend_kernel_dispatch(
         assert pipeline.ViduS3Pipeline.load_refiner(pipe) is model
     assert model.use_ascend_kernels is expected
     if enabled and not expected:
-        assert "enable_ascend_refiner_kernels" in caplog.text
+        assert "Vidu S3 Ascend Refiner kernels requested, but skipped" in caplog.text
 
 
 @pytest.mark.cpu
