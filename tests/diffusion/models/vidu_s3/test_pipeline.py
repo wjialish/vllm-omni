@@ -1548,7 +1548,8 @@ def test_ascend_stream_two_windows_and_cleanup(od_config, monkeypatch, cancel):
     rollout = SimpleNamespace(num_frames=25, emitted_frames=0, cond=torch.zeros(1, 2, 1, 2, 2), soundtrack=track)
     chunks: list[pipeline_vidu_s3.DiffusionOutput] = []
 
-    def refine(state, latent, index, *, last, upscaled_latent):
+    def refine(state, latent, index, *, last, upscaled_latent, transport_guard=False):
+        assert transport_guard is True
         assert latent.shape[2] == (4 if index == 0 else 3)
         assert upscaled_latent.shape == (1, 2, 4, 4, 4)
         assert last == (index == 1)
