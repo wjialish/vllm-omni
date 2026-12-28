@@ -21,10 +21,7 @@ Weighted Q/K normalization can run even when Triton-Ascend is unavailable.
 In that case, or for unsupported layouts, RoPE uses grouped rotation.
 Video modulation keeps indexed scaling for tensor selectors. Only scalar
 selectors and the audio path can fold the scale into RMSNorm.
-On devices using native weight-quantized matmul, the same opt-in lets eligible
-video projections use transposed weight views. Other layers keep their usual
-layout and the A5 groupwise path stays unchanged. The reference
-platform is Ascend A2. Check kernel parity on your target NPU before deployment.
+The reference platform is Ascend A2. Check kernel parity on your target NPU before deployment.
 
 ## Environment
 

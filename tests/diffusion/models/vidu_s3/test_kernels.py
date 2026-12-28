@@ -1181,18 +1181,21 @@ def test_vidu_ascend_refiner_positions_to_block(device, rank, monkeypatch):
 
 @pytest.mark.cpu
 @pytest.mark.parametrize(
-    ("enabled", "device_type", "variant", "task", "precision", "expected"),
+    ("enabled", "device_type", "variant", "task", "precision", "quant_config", "expected"),
     [
-        (True, "npu", "mini", "avatar", "int8", True),
-        (False, "npu", "mini", "avatar", "int8", False),
-        (True, "cpu", "mini", "avatar", "int8", False),
-        (True, "cuda", "mini", "avatar", "int8", False),
-        (True, "npu", "pro", "avatar", "int8", False),
-        (True, "npu", "mini", "editing", "int8", False),
-        (True, "npu", "mini", "avatar", "bf16", False),
+        (True, "npu", "mini", "avatar", "int8", None, True),
+        (False, "npu", "mini", "avatar", "int8", None, False),
+        (True, "cpu", "mini", "avatar", "int8", None, False),
+        (True, "cuda", "mini", "avatar", "int8", None, False),
+        (True, "npu", "pro", "avatar", "int8", None, False),
+        (True, "npu", "mini", "editing", "int8", None, False),
+        (True, "npu", "mini", "avatar", "bf16", None, False),
+        (True, "npu", "mini", "avatar", "int8", object(), False),
     ],
 )
-def test_vidu_ascend_kernel_dispatch(monkeypatch, enabled, device_type, variant, task, precision, expected):
+def test_vidu_ascend_kernel_dispatch(
+    monkeypatch, caplog, enabled, device_type, variant, task, precision, quant_config, expected
+):
     from contextlib import nullcontext
     from types import SimpleNamespace
 
@@ -1217,12 +1220,15 @@ def test_vidu_ascend_kernel_dispatch(monkeypatch, enabled, device_type, variant,
     pipe.device = SimpleNamespace(type=device_type)
     pipe.checkpoint = SimpleNamespace(refiner="", refiner_precision=precision)
     pipe.fp8_linear = "off"
-    pipe.refiner_quant_config = None
+    pipe.refiner_quant_config = quant_config
     pipe.sm90_int8_kernel = False
     pipe.refiner_cuda_graph = False
     pipe.enable_ascend_refiner_kernels = enabled
-    assert pipeline.ViduS3Pipeline.load_refiner(pipe) is model
+    with caplog.at_level("WARNING"):
+        assert pipeline.ViduS3Pipeline.load_refiner(pipe) is model
     assert model.use_ascend_kernels is expected
+    if enabled and not expected:
+        assert "enable_ascend_refiner_kernels" in caplog.text
 
 
 @pytest.mark.cpu
