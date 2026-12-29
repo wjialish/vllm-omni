@@ -341,6 +341,7 @@ class ViduS3Pipeline(nn.Module, InteractionMixin, SupportImageInput, SupportAudi
 
     # Empty: all weights loaded lazily; loader skips the strict check.
     weights_sources: ClassVar[list] = []
+    enable_ascend_refiner_kernels: bool = False
 
     def _validate_cuda_graph_residency(self) -> None:
         if self.stage_residency != "cpu_offload":
