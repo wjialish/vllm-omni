@@ -1,11 +1,55 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
-"""Video RoPE for Vidu's 128-channel Ascend attention heads."""
+"""Parameterized three-band video RoPE Triton kernel for Ascend attention heads."""
+
+from functools import cache
 
 import torch
 from vllm.triton_utils import tl, triton
 
 from vllm_omni.platforms import current_omni_platform
+
+_DEFAULT_BAND_WIDTHS: tuple[int, int, int] = (32, 48, 48)
+_DEFAULT_TOKEN_BLOCK = 32
+_DEFAULT_MAX_PROGRAMS = 40
+_MAX_PADDED_HALF = 128
+
+
+def _next_power_of_2(value: int) -> int:
+    return 1 << (value - 1).bit_length()
+
+
+@cache
+def _device_vector_cores(device_index: int) -> int:
+    try:
+        props = triton.runtime.driver.active.utils.get_device_properties(device_index)
+        if isinstance(props, dict):
+            vector_cores = props.get("num_vectorcore")
+            if isinstance(vector_cores, int) and vector_cores > 0:
+                return vector_cores
+            ai_cores = props.get("num_aicore")
+            if isinstance(ai_cores, int) and ai_cores > 0:
+                return ai_cores * 2
+    except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError):
+        pass
+    try:
+        npu_props = torch.npu.get_device_properties(device_index)
+        cube_cores = getattr(npu_props, "cube_core_num", None)
+        if isinstance(cube_cores, int) and cube_cores > 0:
+            return cube_cores * 2
+    except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+        pass
+    return _DEFAULT_MAX_PROGRAMS
+
+
+def _max_video_rotary_programs(device: torch.device) -> int:
+    index = device.index
+    if index is None:
+        try:
+            index = int(torch.npu.current_device())
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            return _DEFAULT_MAX_PROGRAMS
+    return _device_vector_cores(index)
 
 
 @triton.jit
@@ -21,6 +65,7 @@ def _rotate_band(
     xt,
     cos_stride,
     sin_stride,
+    head_dim: tl.constexpr,
     start: tl.constexpr,
     half: tl.constexpr,
     padded_half: tl.constexpr,
@@ -30,7 +75,7 @@ def _rotate_band(
     d = tl.arange(0, padded_half).to(tl.int64)
     mask = (token[:, None] < tokens) & (d[None, :] < half)
     source = batch_head * xh + token[:, None] * xt + start + d[None, :]
-    target = (batch_head * tokens + token[:, None]) * 128 + start + d[None, :]
+    target = (batch_head * tokens + token[:, None]) * head_dim + start + d[None, :]
     phase = start // 2 + d[None, :]
     left = tl.load(x + source, mask, 0).to(tl.float32)
     right = tl.load(x + source + half, mask, 0).to(tl.float32)
@@ -54,28 +99,55 @@ def _video_rotary(
     ss,
     block: tl.constexpr,
     tiles,
+    head_dim: tl.constexpr,
+    start0: tl.constexpr,
+    half0: tl.constexpr,
+    padded0: tl.constexpr,
+    start1: tl.constexpr,
+    half1: tl.constexpr,
+    padded1: tl.constexpr,
+    start2: tl.constexpr,
+    half2: tl.constexpr,
+    padded2: tl.constexpr,
 ):
     for tile in range(tl.program_id(0), heads * tiles, tl.num_programs(0)):
         head = tile // tiles
         token = (tile % tiles).to(tl.int64) * block + tl.arange(0, block)
-        _rotate_band(x, cos, sin, output, token, head, tokens, xh, xt, cs, ss, 0, 16, 16)
-        _rotate_band(x, cos, sin, output, token, head, tokens, xh, xt, cs, ss, 32, 24, 32)
-        _rotate_band(x, cos, sin, output, token, head, tokens, xh, xt, cs, ss, 80, 24, 32)
+        _rotate_band(x, cos, sin, output, token, head, tokens, xh, xt, cs, ss, head_dim, start0, half0, padded0)
+        _rotate_band(x, cos, sin, output, token, head, tokens, xh, xt, cs, ss, head_dim, start1, half1, padded1)
+        _rotate_band(x, cos, sin, output, token, head, tokens, xh, xt, cs, ss, head_dim, start2, half2, padded2)
 
 
-def video_rotary_bf16(x: torch.Tensor, cosine: torch.Tensor, sine: torch.Tensor) -> torch.Tensor:
-    """Rotate independent 32/48/48 bands into the kernel's contiguous BNSD layout."""
+def video_rotary_bf16(
+    x: torch.Tensor,
+    cosine: torch.Tensor,
+    sine: torch.Tensor,
+    *,
+    widths: tuple[int, int, int] = _DEFAULT_BAND_WIDTHS,
+    block: int = _DEFAULT_TOKEN_BLOCK,
+) -> torch.Tensor:
+    """Rotate three independent RoPE bands into a contiguous BF16 BNSD tensor."""
+    if len(widths) != 3 or any(width <= 0 or width % 2 for width in widths):
+        raise ValueError("Expected three positive even RoPE band widths")
+    head_dim = sum(widths)
+    halves = tuple(width // 2 for width in widths)
+    padded_halves = tuple(_next_power_of_2(half) for half in halves)
+    if max(padded_halves) > _MAX_PADDED_HALF:
+        raise ValueError(f"RoPE band half-width exceeds kernel limit {_MAX_PADDED_HALF}")
+    if block <= 0 or block & (block - 1):
+        raise ValueError("Token block size must be a positive power of two")
     if (
         x.ndim != 4
         or x.shape[0] != 1
-        or x.shape[-1] != 128
+        or x.shape[-1] != head_dim
         or x.dtype not in (torch.float32, torch.bfloat16)
         or x.stride(-1) != 1
     ):
-        raise ValueError("Expected a single FP32 or BF16 BNSD batch with 128 channels per head")
+        raise ValueError(f"Expected a single FP32 or BF16 BNSD batch with {head_dim} channels per head")
     _, heads, tokens, _ = x.shape
-    if cosine.shape != (tokens, 64) or sine.shape != cosine.shape:
-        raise ValueError("Expected two [tokens, 64] RoPE tables")
+    phase_dim = head_dim // 2
+    if cosine.shape != (tokens, phase_dim) or sine.shape != cosine.shape:
+        raise ValueError(f"Expected two [tokens, {phase_dim}] RoPE tables")
     if cosine.device != x.device or sine.device != x.device:
         raise ValueError("RoPE tables and input must share a device")
     if cosine.stride(-1) != 1 or sine.stride(-1) != 1:
@@ -83,10 +155,11 @@ def video_rotary_bf16(x: torch.Tensor, cosine: torch.Tensor, sine: torch.Tensor)
     out = torch.empty(x.shape, device=x.device, dtype=torch.bfloat16)
     if not tokens or not heads:
         return out
-    block = 32
+    starts = (0, widths[0], widths[0] + widths[1])
     tiles = triton.cdiv(tokens, block)
+    max_programs = _max_video_rotary_programs(x.device)
     with current_omni_platform.device(x.device):
-        _video_rotary[(min(heads * tiles, 40),)](
+        _video_rotary[(min(heads * tiles, max_programs),)](
             x,
             cosine,
             sine,
@@ -99,6 +172,16 @@ def video_rotary_bf16(x: torch.Tensor, cosine: torch.Tensor, sine: torch.Tensor)
             sine.stride(0),
             block,
             tiles,
+            head_dim,
+            starts[0],
+            halves[0],
+            padded_halves[0],
+            starts[1],
+            halves[1],
+            padded_halves[1],
+            starts[2],
+            halves[2],
+            padded_halves[2],
             enable_fp_fusion=False,
         )
     return out
