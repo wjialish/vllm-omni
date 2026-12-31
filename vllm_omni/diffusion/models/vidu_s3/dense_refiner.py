@@ -288,10 +288,9 @@ class ViduS3DenseRefiner(nn.Module):
         audio_rope: RotaryPhases | None,
     ) -> Tensor:
         """Run all refiner transformer blocks followed by the final projection."""
-        use_ascend_kernels = getattr(self, "use_ascend_kernels", False)
         for block in self.vidu_blocks:
-            video, audio = block(video, audio, selector, video_rope, audio_rope, use_ascend_kernels)
-        return self.final_layer(video, selector, use_ascend_kernels)
+            video, audio = block(video, audio, selector, video_rope, audio_rope, self.use_ascend_kernels)
+        return self.final_layer(video, selector, self.use_ascend_kernels)
 
     def forward_with_positions(self, state: Tensor, audio_ref: Tensor | None, positions: Positions) -> Tensor:
         batch, _, frames, height, width = state.shape

@@ -245,20 +245,17 @@ def apply_grouped_rotary(
                 x, x.shape[-1], norm_weight, intermediate_cast=intermediate_cast, norm_bf16_gain=norm_bf16_gain
             )
     tokens = x.shape[0] if x.ndim == 3 else x.shape[2]
-    head_dim = sum(widths)
     if (
         prefer_native
         and not fused
         and not low_precision
         and dtype == torch.bfloat16
         and x.dtype in (torch.float32, torch.bfloat16)
-        and len(widths) == 3
-        and all(width > 0 and width % 2 == 0 for width in widths)
-        and head_dim == x.shape[-1]
-        and max(widths) // 2 <= 128
+        and widths == (32, 48, 48)
+        and x.shape[-1] == 128
         and x.stride(-1) == cosine.stride(-1) == sine.stride(-1) == 1
         and (x.ndim == 3 or x.shape[0] == 1)
-        and cosine.shape == sine.shape == (tokens, head_dim // 2)
+        and cosine.shape == sine.shape == (tokens, 64)
         and cosine.device == sine.device == x.device
         and tokens > 0
     ):
@@ -266,12 +263,8 @@ def apply_grouped_rotary(
             from .vidu_s3_rotary import video_rotary_bf16
 
             if x.ndim == 3:
-                return (
-                    video_rotary_bf16(x.transpose(0, 1).unsqueeze(0), cosine, sine, widths=widths)[0]
-                    .transpose(0, 1)
-                    .contiguous()
-                )
-            return video_rotary_bf16(x, cosine, sine, widths=widths)
+                return video_rotary_bf16(x.transpose(0, 1).unsqueeze(0), cosine, sine)[0].transpose(0, 1).contiguous()
+            return video_rotary_bf16(x, cosine, sine)
         global _warned_missing_ascend_triton
         if not _warned_missing_ascend_triton:
             _warned_missing_ascend_triton = True

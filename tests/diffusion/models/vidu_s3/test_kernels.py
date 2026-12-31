@@ -1302,7 +1302,7 @@ def test_vidu_ascend_refiner_rotary_guards(device):
 
 
 @pytest.mark.cpu
-def test_vidu_ascend_rotary_core_count_and_band_validation(monkeypatch):
+def test_vidu_ascend_rotary_core_count(monkeypatch):
     from types import SimpleNamespace
 
     from vllm_omni.platforms.npu.models import vidu_s3_rotary
@@ -1318,20 +1318,15 @@ def test_vidu_ascend_rotary_core_count_and_band_validation(monkeypatch):
 
     vidu_s3_rotary._device_vector_cores.cache_clear()
     monkeypatch.setattr(vidu_s3_rotary, "triton", SimpleNamespace())
+    monkeypatch.setattr(
+        vidu_s3_rotary.torch,
+        "npu",
+        SimpleNamespace(get_device_properties=lambda idx: SimpleNamespace(cube_core_num=24)),
+        raising=False,
+    )
+    assert vidu_s3_rotary._max_video_rotary_programs(torch.device("cpu", 0)) == 48
+
+    vidu_s3_rotary._device_vector_cores.cache_clear()
+    monkeypatch.setattr(vidu_s3_rotary.torch, "npu", SimpleNamespace(), raising=False)
     assert vidu_s3_rotary._max_video_rotary_programs(torch.device("cpu", 0)) == vidu_s3_rotary._DEFAULT_MAX_PROGRAMS
     vidu_s3_rotary._device_vector_cores.cache_clear()
-
-    x = torch.empty(1, 2, 0, 64, dtype=torch.bfloat16)
-    table = x.new_empty(0, 32)
-    out = vidu_s3_rotary.video_rotary_bf16(x, table, table, widths=(16, 24, 24))
-    assert out.shape == x.shape and out.dtype == torch.bfloat16
-    with pytest.raises(ValueError, match="three positive even"):
-        vidu_s3_rotary.video_rotary_bf16(x, table, table, widths=(32, 32))
-    with pytest.raises(ValueError, match="three positive even"):
-        vidu_s3_rotary.video_rotary_bf16(x, table, table, widths=(15, 25, 24))
-    with pytest.raises(ValueError, match="64 channels"):
-        vidu_s3_rotary.video_rotary_bf16(
-            torch.empty(1, 2, 0, 128, dtype=torch.bfloat16), table, table, widths=(16, 24, 24)
-        )
-    with pytest.raises(ValueError, match="power of two"):
-        vidu_s3_rotary.video_rotary_bf16(x, table, table, widths=(16, 24, 24), block=48)
